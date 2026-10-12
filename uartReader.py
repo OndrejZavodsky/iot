@@ -3,6 +3,8 @@ import serial
 import serial.tools.list_ports
 
 
+
+
 def find_esp32_port():
     """Automatically scans available ports to find the ESP32 connection."""
     ports = serial.tools.list_ports.comports()
