@@ -4,15 +4,16 @@ version = "0.1.0"
 edition = "2021"
 
 [dependencies]
-esp-hal = { version = "0.23", features = ["esp32", "unstable"] }
+esp-hal = { version = "1.0.0-rc.0", features = ["esp32", "unstable"] }
 esp-wifi = { version = "0.15", features = ["esp32", "wifi", "esp-now", "sniffer"] }
-esp-alloc = { version = "0.6" }
+esp-alloc = { version = "0.8" }
 esp-println = { version = "0.13", features = ["esp32"] }
-esp-backtrace = { version = "0.15", features = ["esp32", "exception-handler", "panic-handler"] }
+esp-backtrace = { version = "0.15", features = ["esp32", "exception-handler", "panic-handler", "println"] }
+log = { version = "0.4" }
+esp-bootloader-esp-idf = { version = "0.2.0", features = ["esp32"] }
 
 #embassy-executor = { version = "0.7", features = ["task-arena-size-12288"] }
 #embassy-time = { version = "0.3", features = ["esp32"] }
-log = { version = "0.4" }
 
 [profile.dev]
 opt-level = 3
