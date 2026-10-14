@@ -9,7 +9,6 @@ use esp_hal::{clock::CpuClock, delay::Delay, timer::timg::TimerGroup};
 use esp_println::println;
 use esp_wifi::wifi::PromiscuousPkt;
 
-// The broadcast MAC address of the reciecer node
 const RECEIVER_MAC: [u8; 6] = [0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF];
 
 #[derive(Clone, Copy, Debug)]
@@ -89,7 +88,7 @@ fn main() -> ! {
     let peripherals = esp_hal::init(config);
 
     esp_alloc::heap_allocator!(size: 72 * 1024);
-    Delay::new().delay_millis(100);
+    esp_hal::delay::Delay::new().delay_millis(100);
 
     let timer_group = TimerGroup::new(peripherals.TIMG1);
     let rng = esp_hal::rng::Rng::new(peripherals.RNG);
@@ -99,36 +98,44 @@ fn main() -> ! {
     let (mut controller, mut interfaces) =
         esp_wifi::wifi::new(&esp_wifi_ctrl, peripherals.WIFI).unwrap();
 
-    let wifi_for_esp_now = unsafe { esp_hal::peripherals::WIFI::steal() };
-    let mut esp_now = esp_wifi::esp_now::EspNow::new(&esp_wifi_ctrl, wifi_for_esp_now).unwrap();
+    let mut esp_now = interfaces.esp_now;
+
+    let mut ap_config = esp_wifi::wifi::AccessPointConfiguration::default();
+    ap_config.channel = 1;
+    ap_config.ssid_hidden = true;
+    let wifi_config = esp_wifi::wifi::Configuration::AccessPoint(ap_config);
+    controller.set_configuration(&wifi_config).unwrap();
+
+    println!("Starting Wi-Fi controller...");
+    loop {
+        if controller.start().is_ok() {
+            println!("Wi-Fi controller started successfully.");
+            break;
+        }
+        esp_hal::delay::Delay::new().delay_millis(500);
+    }
+
+    if esp_now.peer_exists(&RECEIVER_MAC) {
+        esp_now.remove_peer(&RECEIVER_MAC).unwrap();
+    }
 
     esp_now
         .add_peer(esp_wifi::esp_now::PeerInfo {
             peer_address: RECEIVER_MAC,
             lmk: None,
-            channel: 0,
+            channel: Some(1),
             encrypt: false,
+            interface: esp_wifi::esp_now::EspNowWifiInterface::Ap,
         })
         .unwrap();
 
-    let wifi_config =
-        esp_wifi::wifi::Configuration::Client(esp_wifi::wifi::ClientConfiguration::default());
-    controller.set_configuration(&wifi_config).unwrap();
-
-    println!("Starting Wi-Fi controller...");
-    loop {
-        match controller.start() {
-            Ok(()) => break,
-            Err(_) => Delay::new().delay_millis(500),
-        }
-    }
-
     interfaces.sniffer.set_receive_cb(sniffer_callback);
-    _ = interfaces.sniffer.set_promiscuous_mode(true);
 
     println!("Sniffer and ESP-NOW initialized. Starting Store-and-Forward sweep...");
 
     loop {
+        _ = interfaces.sniffer.set_promiscuous_mode(true);
+
         for current_channel in 1..=13 {
             let mut ap_config = esp_wifi::wifi::AccessPointConfiguration::default();
             ap_config.channel = current_channel;
@@ -136,15 +143,17 @@ fn main() -> ! {
             _ = controller
                 .set_configuration(&esp_wifi::wifi::Configuration::AccessPoint(ap_config));
 
-            Delay::new().delay_millis(250);
+            esp_hal::delay::Delay::new().delay_millis(250);
         }
+
+        _ = interfaces.sniffer.set_promiscuous_mode(false);
 
         let mut ap_config = esp_wifi::wifi::AccessPointConfiguration::default();
         ap_config.channel = 1;
         ap_config.ssid_hidden = true;
         _ = controller.set_configuration(&esp_wifi::wifi::Configuration::AccessPoint(ap_config));
 
-        Delay::new().delay_millis(50);
+        esp_hal::delay::Delay::new().delay_millis(50);
 
         let batch_to_send = critical_section::with(|cs| {
             let mut buffer = BEACON_BUFFER.borrow(cs).borrow_mut();
@@ -161,7 +170,7 @@ fn main() -> ! {
             if let Err(e) = esp_now.send(&RECEIVER_MAC, &payload) {
                 println!("ESP-NOW Burst Send Failed: {:?}", e);
             }
-            Delay::new().delay_millis(5);
+            esp_hal::delay::Delay::new().delay_millis(5);
         }
     }
 }

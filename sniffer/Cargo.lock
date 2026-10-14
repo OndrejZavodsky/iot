@@ -1178,6 +1178,7 @@ dependencies = [
 name = "sniffer"
 version = "0.1.0"
 dependencies = [
+ "critical-section",
  "esp-alloc",
  "esp-backtrace",
  "esp-bootloader-esp-idf",
