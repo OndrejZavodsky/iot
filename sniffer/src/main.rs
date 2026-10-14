@@ -1,11 +1,16 @@
 #![no_std]
 #![no_main]
 
-esp_bootloader_esp_idf::esp_app_desc!();
+extern crate alloc;
+
+use alloc::vec::Vec;
 use esp_backtrace as _;
-use esp_hal::{clock::CpuClock, timer::timg::TimerGroup};
+use esp_hal::{clock::CpuClock, delay::Delay, timer::timg::TimerGroup};
 use esp_println::println;
 use esp_wifi::wifi::PromiscuousPkt;
+
+// The broadcast MAC address of the reciecer node
+const RECEIVER_MAC: [u8; 6] = [0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF];
 
 #[derive(Clone, Copy, Debug)]
 pub struct BeaconInfo {
@@ -62,7 +67,21 @@ impl BeaconInfo {
 
         Some(beacon)
     }
+
+    pub fn to_bytes(&self) -> [u8; 47] {
+        let mut buf = [0u8; 47];
+        buf[0] = self.rssi as u8;
+        buf[1..7].copy_from_slice(&self.source_mac);
+        buf[7..13].copy_from_slice(&self.bssid);
+        buf[13..45].copy_from_slice(&self.ssid);
+        buf[45] = self.ssid_len as u8;
+        buf[46] = self.channel;
+        buf
+    }
 }
+
+static BEACON_BUFFER: critical_section::Mutex<core::cell::RefCell<Vec<BeaconInfo>>> =
+    critical_section::Mutex::new(core::cell::RefCell::new(Vec::new()));
 
 #[esp_hal::main]
 fn main() -> ! {
@@ -70,8 +89,7 @@ fn main() -> ! {
     let peripherals = esp_hal::init(config);
 
     esp_alloc::heap_allocator!(size: 72 * 1024);
-    // because the wifi needs time to worm up else it panics
-    esp_hal::delay::Delay::new().delay_millis(100);
+    Delay::new().delay_millis(100);
 
     let timer_group = TimerGroup::new(peripherals.TIMG1);
     let rng = esp_hal::rng::Rng::new(peripherals.RNG);
@@ -81,6 +99,18 @@ fn main() -> ! {
     let (mut controller, mut interfaces) =
         esp_wifi::wifi::new(&esp_wifi_ctrl, peripherals.WIFI).unwrap();
 
+    let wifi_for_esp_now = unsafe { esp_hal::peripherals::WIFI::steal() };
+    let mut esp_now = esp_wifi::esp_now::EspNow::new(&esp_wifi_ctrl, wifi_for_esp_now).unwrap();
+
+    esp_now
+        .add_peer(esp_wifi::esp_now::PeerInfo {
+            peer_address: RECEIVER_MAC,
+            lmk: None,
+            channel: 0,
+            encrypt: false,
+        })
+        .unwrap();
+
     let wifi_config =
         esp_wifi::wifi::Configuration::Client(esp_wifi::wifi::ClientConfiguration::default());
     controller.set_configuration(&wifi_config).unwrap();
@@ -88,57 +118,61 @@ fn main() -> ! {
     println!("Starting Wi-Fi controller...");
     loop {
         match controller.start() {
-            Ok(()) => {
-                println!("Wi-Fi controller started successfully.");
-                break;
-            }
-            Err(e) => {
-                println!(
-                    "Wi-Fi controller not ready yet ({:?}). Retrying in 500ms...",
-                    e
-                );
-                esp_hal::delay::Delay::new().delay_millis(500);
-            }
+            Ok(()) => break,
+            Err(_) => Delay::new().delay_millis(500),
         }
     }
-    println!("Sniffer initialized. Waiting for packets...");
 
     interfaces.sniffer.set_receive_cb(sniffer_callback);
     _ = interfaces.sniffer.set_promiscuous_mode(true);
-    println!("Sniffer initialized. Hopping channels...");
 
-    let mut current_channel = 1;
+    println!("Sniffer and ESP-NOW initialized. Starting Store-and-Forward sweep...");
 
     loop {
-        let mut ap_config = esp_wifi::wifi::AccessPointConfiguration::default();
-        ap_config.channel = current_channel;
-        ap_config.ssid_hidden = true;
+        for current_channel in 1..=13 {
+            let mut ap_config = esp_wifi::wifi::AccessPointConfiguration::default();
+            ap_config.channel = current_channel;
+            ap_config.ssid_hidden = true;
+            _ = controller
+                .set_configuration(&esp_wifi::wifi::Configuration::AccessPoint(ap_config));
 
-        let wifi_config = esp_wifi::wifi::Configuration::AccessPoint(ap_config);
-
-        _ = controller.set_configuration(&wifi_config);
-
-        current_channel += 1;
-        if current_channel > 13 {
-            current_channel = 1;
+            Delay::new().delay_millis(250);
         }
 
-        esp_hal::delay::Delay::new().delay_millis(250);
+        let mut ap_config = esp_wifi::wifi::AccessPointConfiguration::default();
+        ap_config.channel = 1;
+        ap_config.ssid_hidden = true;
+        _ = controller.set_configuration(&esp_wifi::wifi::Configuration::AccessPoint(ap_config));
+
+        Delay::new().delay_millis(50);
+
+        let batch_to_send = critical_section::with(|cs| {
+            let mut buffer = BEACON_BUFFER.borrow(cs).borrow_mut();
+            core::mem::take(&mut *buffer)
+        });
+
+        println!(
+            "Sweep complete. Bursting {} packets on Channel 1...",
+            batch_to_send.len()
+        );
+
+        for beacon in batch_to_send {
+            let payload = beacon.to_bytes();
+            if let Err(e) = esp_now.send(&RECEIVER_MAC, &payload) {
+                println!("ESP-NOW Burst Send Failed: {:?}", e);
+            }
+            Delay::new().delay_millis(5);
+        }
     }
 }
 
 fn sniffer_callback(packet: PromiscuousPkt<'_>) {
     if let Some(beacon) = BeaconInfo::parse(packet.rx_cntl.rssi as i8, packet.data) {
-        let ssid_str = core::str::from_utf8(&beacon.ssid[..beacon.ssid_len]).unwrap_or("<hidden>");
-
-        let mac = beacon.bssid;
-
-        println!(
-            "Beacon | RSSI: {:>3} | Ch: {:>2} | BSSID: {:02X}:{:02X}:{:02X}:{:02X}:{:02X}:{:02X} | SSID: {}",
-            beacon.rssi,
-            beacon.channel,
-            mac[0], mac[1], mac[2], mac[3], mac[4], mac[5],
-            ssid_str
-        );
+        critical_section::with(|cs| {
+            let mut buffer = BEACON_BUFFER.borrow(cs).borrow_mut();
+            if buffer.len() < 100 {
+                buffer.push(beacon);
+            }
+        });
     }
 }
