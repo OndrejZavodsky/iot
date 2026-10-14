@@ -81,14 +81,49 @@ fn main() -> ! {
     let (mut controller, mut interfaces) =
         esp_wifi::wifi::new(&esp_wifi_ctrl, peripherals.WIFI).unwrap();
 
-    interfaces.sniffer.set_receive_cb(sniffer_callback);
-    _ = interfaces.sniffer.set_promiscuous_mode(true);
-    controller.start().unwrap();
+    let wifi_config =
+        esp_wifi::wifi::Configuration::Client(esp_wifi::wifi::ClientConfiguration::default());
+    controller.set_configuration(&wifi_config).unwrap();
 
+    println!("Starting Wi-Fi controller...");
+    loop {
+        match controller.start() {
+            Ok(()) => {
+                println!("Wi-Fi controller started successfully.");
+                break;
+            }
+            Err(e) => {
+                println!(
+                    "Wi-Fi controller not ready yet ({:?}). Retrying in 500ms...",
+                    e
+                );
+                esp_hal::delay::Delay::new().delay_millis(500);
+            }
+        }
+    }
     println!("Sniffer initialized. Waiting for packets...");
 
+    interfaces.sniffer.set_receive_cb(sniffer_callback);
+    _ = interfaces.sniffer.set_promiscuous_mode(true);
+    println!("Sniffer initialized. Hopping channels...");
+
+    let mut current_channel = 1;
+
     loop {
-        esp_hal::delay::Delay::new().delay_millis(100);
+        let mut ap_config = esp_wifi::wifi::AccessPointConfiguration::default();
+        ap_config.channel = current_channel;
+        ap_config.ssid_hidden = true;
+
+        let wifi_config = esp_wifi::wifi::Configuration::AccessPoint(ap_config);
+
+        _ = controller.set_configuration(&wifi_config);
+
+        current_channel += 1;
+        if current_channel > 13 {
+            current_channel = 1;
+        }
+
+        esp_hal::delay::Delay::new().delay_millis(250);
     }
 }
 
