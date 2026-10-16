@@ -1,54 +1,46 @@
-import sys
 import serial
-import serial.tools.list_ports
-
-
-
-
-def find_esp32_port():
-    """Automatically scans available ports to find the ESP32 connection."""
-    ports = serial.tools.list_ports.comports()
-    for port in ports:
-        if any(
-            keyword in port.description.lower()
-            for keyword in ["usb", "uart", "cp210", "ch340", "esp32", "jtag"]
-        ):
-            return port.device
-    return None
-
+import argparse
+import sys
 
 def main():
-    port_name = find_esp32_port()
+    parser = argparse.ArgumentParser(description="ESP32 Wi-Fi Sniffer Serial Monitor")
+    parser.add_argument("-p", "--port", type=str, required=True, help="Serial port (e.g., /dev/ttyUSB0 or COM3)")
+    parser.add_argument("-b", "--baud", type=int, default=115200, help="Baud rate (default: 115200)")
+    parser.add_argument("-o", "--output", type=str, help="Optional: File path to save the incoming data")
+    args = parser.parse_args()
 
-    if not port_name:
-        print(
-            "[-] No ESP32 serial port automatically detected. Please check your USB"
-            " cable."
-        )
-        print("Available ports:")
-        for p in serial.tools.list_ports.comports():
-            print(f"  - {p.device}: {p.description}")
-        sys.exit(1)
-
-    baud_rate = 115200
-    print(f"[+] Connecting to ESP32 on {port_name} at {baud_rate} baud...")
+    file_obj = None
 
     try:
-        with serial.Serial(port_name, baud_rate, timeout=1) as ser:
-            print(
-                "[+] Successfully connected! Listening for incoming data (Press"
-                " Ctrl+C to exit)...\n"
-            )
-            while True:
-                if ser.in_waiting > 0:
-                    line = ser.readline().decode("utf-8", errors="ignore").strip()
-                    if line:
-                        print(f"[ESP32 Data] {line}")
-    except serial.SerialException as e:
-        print(f"[-] Serial communication error: {e}")
-    except KeyboardInterrupt:
-        print("\n[+] Exiting program. Closing serial connection.")
+        ser = serial.Serial(args.port, args.baud, timeout=1)
+        print(f"[*] Connected to {args.port} at {args.baud} baud.")
+        
+        if args.output:
+            file_obj = open(args.output, "a", encoding="utf-8")
+            print(f"[*] Data will be logged to: {args.output}")
+            
+        print("--- Waiting for Wi-Fi bursts ---\n")
 
+        while True:
+            if ser.in_waiting > 0:
+                raw_line = ser.readline()
+                line = raw_line.decode('utf-8', errors='replace').rstrip('\r\n')
+                
+                print(line)
+                
+                if file_obj:
+                    file_obj.write(line + "\n")
+                    file_obj.flush()
+
+    except serial.SerialException as e:
+        print(f"\n[!] Serial connection error: {e}")
+    except KeyboardInterrupt:
+        print("\n[*] Exiting monitor...")
+    finally:
+        if 'ser' in locals() and ser.is_open:
+            ser.close()
+        if file_obj:
+            file_obj.close()
 
 if __name__ == "__main__":
     main()
