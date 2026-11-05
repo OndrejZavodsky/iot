@@ -12,7 +12,16 @@ def main():
     file_obj = None
 
     try:
-        ser = serial.Serial(args.port, args.baud, timeout=1)
+        ser = serial.Serial()
+        ser.port = args.port
+        ser.baudrate = args.baud
+        ser.timeout = 1
+
+        ser.setDTR(False)
+        ser.setRTS(False)
+
+        ser.open()
+        
         print(f"[*] Connected to {args.port} at {args.baud} baud.")
         
         if args.output:
